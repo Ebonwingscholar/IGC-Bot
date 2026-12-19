@@ -19,17 +19,6 @@ const activeBookFlows = new Map();
 async function sendPaymentReminder(client, userIds, tableNumber, playerNames, gameName, sessionLabel) {
     const uniqueIds = [...new Set(userIds.filter(Boolean))];
     const failedUsers = [];
-    const { BANK_ACCOUNT_NAME, BANK_SORT_CODE, BANK_ACCOUNT_NUMBER } = process.env;
-    const hasBankDetails = BANK_ACCOUNT_NAME && BANK_SORT_CODE && BANK_ACCOUNT_NUMBER &&
-        BANK_SORT_CODE !== '12-34-56' && BANK_ACCOUNT_NUMBER !== '12345678';
-    const paymentDetails = hasBankDetails
-        ? `💳 **Bank Transfer Details**
-- **Account Name:** ${BANK_ACCOUNT_NAME}
-- **Sort Code:** ${BANK_SORT_CODE}
-- **Account Number:** ${BANK_ACCOUNT_NUMBER}
-
-Reference: "Table ${tableNumber} ${sessionLabel}"`
-        : 'Please contact the club organisers for payment details.';
 
     const reminderMessage = `
 **Payment Reminder for Table ${tableNumber}**
@@ -37,14 +26,20 @@ Session Date: **${sessionLabel}**
 Reservation: ${playerNames} — Game: ${gameName}
 
 Please pay your table fee before playing.
-${paymentDetails}
+💳 **Bank Transfer Details**
+- **Account Name:** ${process.env.BANK_ACCOUNT_NAME || 'Inverurie Gaming Club'}
+- **Sort Code:** ${process.env.BANK_SORT_CODE || '12-34-56'}
+- **Account Number:** ${process.env.BANK_ACCOUNT_NUMBER || '12345678'}
+
+Reference: "Table ${tableNumber} ${sessionLabel}"
     `.trim();
 
     for (const id of uniqueIds) {
         try {
             const user = await client.users.fetch(id);
-            if (!user || user.bot) throw new Error('User cannot receive a payment reminder');
-            await user.send(reminderMessage);
+            if (user && !user.bot) {
+                await user.send(reminderMessage);
+            }
         } catch (err) {
             console.warn(`Could not send payment reminder DM to ${id}:`, err.message);
             failedUsers.push(`<@${id}>`);
@@ -207,7 +202,6 @@ module.exports = {
                 });
             } else if (val.startsWith('join_')) {
                 const tableNum = parseInt(val.replace('join_', ''));
-                await interaction.deferUpdate();
                 try {
                     const nickname = interaction.guild 
                         ? (await interaction.guild.members.fetch(interaction.user.id)).displayName 
@@ -217,7 +211,7 @@ module.exports = {
                     const res = dayRes.find(r => r.tableNumber === tableNum);
 
                     if (!res) {
-                        return interaction.editReply({ content: `❌ Table ${tableNum} is no longer active.`, components: [] });
+                        return interaction.update({ content: `❌ Table ${tableNum} is no longer active.`, components: [] });
                     }
 
                     let updatedPlayers = res.playerNames;
@@ -241,12 +235,12 @@ module.exports = {
                         ? '\n⚠️ *Could not DM your payment reminder—please check your Discord privacy settings allow server DMs.*'
                         : '\n💳 *Payment reminder has been DMed to you.*';
 
-                    await interaction.editReply({
+                    await interaction.update({
                         content: `🎉 **Successfully joined Table ${tableNum}!**\nYou have been added to the Thursday roster for **${flow.date}** (${res.gameName}).${dmNote}`,
                         components: []
                     });
                 } catch (err) {
-                    await interaction.editReply({ content: `❌ ${err.message}`, components: [] });
+                    await interaction.update({ content: `❌ ${err.message}`, components: [] });
                 }
             }
         }
@@ -324,7 +318,6 @@ module.exports = {
                 });
             } else if (val.startsWith('join_')) {
                 const tableNum = parseInt(val.replace('join_', ''));
-                await interaction.deferUpdate();
                 try {
                     const nickname = interaction.guild 
                         ? (await interaction.guild.members.fetch(interaction.user.id)).displayName 
@@ -350,12 +343,12 @@ module.exports = {
                         ? '\n⚠️ *Could not DM your payment reminder—please check your Discord privacy settings allow server DMs.*'
                         : '\n💳 *Payment reminder has been DMed to you.*';
 
-                    await interaction.editReply({
+                    await interaction.update({
                         content: `🎉 **Successfully joined Table ${tableNum}!**\nYou have been added to the roster for ${flow.date} (${flow.slot}).${dmNote}`,
                         components: []
                     });
                 } catch (err) {
-                    await interaction.editReply({ content: `❌ ${err.message}`, components: [] });
+                    await interaction.update({ content: `❌ ${err.message}`, components: [] });
                 }
             }
         }
@@ -368,18 +361,18 @@ module.exports = {
         }
 
         const selectedUsers = interaction.users;
-        if (selectedUsers.size + (selectedUsers.has(interaction.user.id) ? 0 : 1) > 8) {
-            return interaction.reply({ content: '❌ A table can have at most 8 players including you. Please select fewer players.', ephemeral: true });
+        const roster = [];
+
+        // Always include the person booking first if they didn't pick themselves
+        if (!selectedUsers.has(interaction.user.id)) {
+            const selfMember = interaction.guild
+                ? await interaction.guild.members.fetch(interaction.user.id).catch(() => null)
+                : null;
+            const selfName = selfMember ? selfMember.displayName : interaction.user.username;
+            roster.push({ id: interaction.user.id, name: selfName });
         }
 
-        const selfMember = interaction.guild
-            ? await interaction.guild.members.fetch(interaction.user.id).catch(() => null)
-            : null;
-        const selfName = selfMember ? selfMember.displayName : interaction.user.username;
-        const roster = [{ id: interaction.user.id, name: selfName }];
-
         for (const [userId, user] of selectedUsers) {
-            if (userId === interaction.user.id) continue;
             const member = interaction.guild ? await interaction.guild.members.fetch(userId).catch(() => null) : null;
             const displayName = member ? member.displayName : user.username;
             roster.push({ id: userId, name: displayName });
@@ -481,9 +474,6 @@ module.exports = {
                 });
             } else if (interaction.customId === 'book_event_modal') {
                 const maxPlayers = parseInt(interaction.fields.getTextInputValue('modal_max_players').trim()) || 8;
-                if (maxPlayers < roster.length) {
-                    throw new Error(`Max players must be at least ${roster.length} for the selected roster.`);
-                }
                 const tableNum = eventManager.createBooking(
                     flow.date, 
                     flow.slot, 
