@@ -123,6 +123,34 @@ test('a board lookup failure does not hide a successful signup', async t => {
     assert.equal(manager.read().players.refresh.active, true);
 });
 
+test('organiser confirms undo, refreshes the board, and can regenerate', async t => {
+    const manager = setup(t);
+    for (const id of ['1', '2', '3']) await manager.signup(id, id, 'Faction', '');
+    await manager.setBoardMessage('board');
+    await manager.generateRound();
+    let boardEdit;
+    const admin = {
+        member: { permissions: { has: () => true } },
+        channel: { messages: { fetch: async () => ({ id: 'board', edit: async value => { boardEdit = value; } }) } }
+    };
+    await command.execute(interaction('admin-undo', admin));
+    await select('admin-undo', 'league_main_menu', 'admin', admin);
+    const prompt = await select('admin-undo', 'league_admin_menu', 'undo', admin);
+    assert.match(prompt.response.content, /Undo round 1/);
+    assert.equal(prompt.response.components[0].toJSON().components[0].custom_id, 'league_undo_confirm');
+    const denied = interaction('admin-undo', { ...admin, member: { permissions: { has: () => false } }, customId: 'league_undo_confirm' });
+    await command.handleButton(denied);
+    assert.match(denied.response.content, /unavailable/);
+    assert.equal(manager.read().season.currentRound, 1);
+    const confirm = interaction('admin-undo', { ...admin, customId: 'league_undo_confirm' });
+    await command.handleButton(confirm);
+    assert.match(confirm.response.content, /Round 1 rolled back.*re-run Generate & Post Round Pairings/);
+    assert.equal(manager.read().season.currentRound, 0);
+    assert.equal(boardEdit.embeds.length, 1);
+    assert.match(boardEdit.embeds[0].toJSON().title, /Standings/);
+    assert.equal((await manager.generateRound()).round.roundNumber, 1);
+});
+
 test('override menu pages older matches and rejects stale selections', async t => {
     const manager = setup(t);
     const admin = { member: { permissions: { has: () => true } } };

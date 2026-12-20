@@ -248,6 +248,7 @@ module.exports = {
                 flow.step = 'admin';
                 return interaction.editReply({ content: 'Choose an organiser action:', components: [menu('league_admin_menu', 'Organiser controls', [
                     { label: 'Generate & Post Round Pairings', value: 'generate' },
+                    { label: 'Undo Latest Round', value: 'undo' },
                     { label: 'Refresh Pinned Board', value: 'board' },
                     { label: 'Override / Edit Result', value: 'override' },
                     { label: 'Drop Player', value: 'drop' },
@@ -282,6 +283,17 @@ module.exports = {
                 if (choice === 'board') {
                     await refreshBoard(interaction.channel);
                     return interaction.editReply({ content: 'League board refreshed.', components: [] });
+                }
+                if (choice === 'undo') {
+                    const data = league.read();
+                    const round = data.rounds[data.rounds.length - 1];
+                    if (!round) return interaction.editReply({ content: 'There is no round to undo.', components: [] });
+                    flow.step = 'undo';
+                    flow.roundMatchId = round.pairings[0].matchId;
+                    const buttons = new ActionRowBuilder().addComponents(
+                        new ButtonBuilder().setCustomId('league_undo_confirm').setLabel('Undo latest round').setStyle(ButtonStyle.Danger),
+                        new ButtonBuilder().setCustomId('league_undo_cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary));
+                    return interaction.editReply({ content: `Undo round ${round.roundNumber}? All matches must still be pending.`, components: [buttons] });
                 }
                 if (choice === 'archive') {
                     flow.step = 'archive';
@@ -333,8 +345,15 @@ module.exports = {
                 const refreshed = await refreshIfConfigured(interaction);
                 return interaction.editReply({ content: `Season archived and a new season started.${refreshed ? '' : ' Could not refresh the board.'}`, components: [] });
             }
+            if (flow.step === 'undo' && interaction.customId === 'league_undo_confirm' && organiser(interaction)) {
+                const { round } = await league.undoLatestRound(flow.roundMatchId);
+                flow.step = 'done';
+                const refreshed = await refreshIfConfigured(interaction);
+                return interaction.editReply({ content: `Round ${round.roundNumber} rolled back. You can safely re-run Generate & Post Round Pairings once all signups are in.${refreshed ? '' : ' Could not refresh the board.'}`, components: [] });
+            }
             if ((flow.step === 'optout' && interaction.customId === 'league_optout_cancel') ||
-                (flow.step === 'archive' && interaction.customId === 'league_archive_cancel' && organiser(interaction))) {
+                (flow.step === 'archive' && interaction.customId === 'league_archive_cancel' && organiser(interaction)) ||
+                (flow.step === 'undo' && interaction.customId === 'league_undo_cancel' && organiser(interaction))) {
                 flow.step = 'done';
                 return interaction.editReply({ content: 'Cancelled.', components: [] });
             }

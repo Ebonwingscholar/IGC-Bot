@@ -69,6 +69,52 @@ test('Swiss pairing avoids rematches and rotates byes', async t => {
     }
 });
 
+test('undoing a pending round restores the previous round and standings', async t => {
+    const manager = setup(t);
+    for (const id of ['1', '2', '3', '4']) await manager.signup(id, id, 'Faction', '');
+    const first = (await manager.generateRound()).round;
+    for (const match of first.pairings) await manager.result(match.matchId, match.player1Id, 20, 10);
+    const before = manager.read();
+    const standings = manager.standings(before);
+    const second = (await manager.generateRound()).round;
+    await manager.undoLatestRound(second.pairings[0].matchId);
+    const after = manager.read();
+    assert.deepEqual(after, before);
+    assert.deepEqual(manager.standings(after), standings);
+    assert.equal(after.season.currentRound, 1);
+    assert.equal((await manager.generateRound()).round.roundNumber, 2);
+});
+
+test('undoing a round removes its bye points and bye history', async t => {
+    const manager = setup(t);
+    for (const id of ['1', '2', '3']) await manager.signup(id, id, 'Faction', '');
+    const before = manager.read();
+    const round = (await manager.generateRound()).round;
+    const bye = round.pairings.find(match => match.status === 'bye');
+    assert.equal(manager.read().players[bye.player1Id].points, 3);
+    await manager.undoLatestRound(round.pairings[0].matchId);
+    assert.deepEqual(manager.read(), before);
+    assert.equal(manager.read().players[bye.player1Id].byes, 0);
+    assert.equal(manager.read().season.currentRound, 0);
+});
+
+test('undo rejects reported or voided matches and stale confirmations', async t => {
+    const manager = setup(t);
+    for (const id of ['1', '2', '3', '4']) await manager.signup(id, id, 'Faction', '');
+    await assert.rejects(manager.undoLatestRound(), /no round/i);
+    const round = (await manager.generateRound()).round;
+    await assert.rejects(manager.undoLatestRound('stale'), /latest round has changed/i);
+    const match = round.pairings[0];
+    await manager.result(match.matchId, match.player1Id, 20, 10);
+    let before = manager.read();
+    await assert.rejects(manager.undoLatestRound(match.matchId), /all matches still pending/i);
+    assert.deepEqual(manager.read(), before);
+    await manager.result(match.matchId, 'organiser', null, null, true, true);
+    before = manager.read();
+    await assert.rejects(manager.undoLatestRound(match.matchId), /all matches still pending/i);
+    assert.deepEqual(manager.read(), before);
+});
+
 test('archive saves the old season and keeps the tracked board for refresh', async t => {
     const manager = setup(t);
     await manager.signup('1', 'One', 'Faction', '');
