@@ -39,10 +39,14 @@ test('draws, overrides, and concurrent reports recompute deterministically', asy
     ]);
     assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);
     let data = manager.read();
+    assert.ok([match.player1Id, match.player2Id].includes(data.rounds[0].pairings[0].reportedBy));
+    assert.equal(data.rounds[0].pairings[0].reportedByType, 'report');
     assert.equal(data.players['1'].draws, 1);
     assert.equal(data.players['2'].points, 1);
     await manager.result(match.matchId, 'organiser', 80, 60, true);
     data = manager.read();
+    assert.equal(data.rounds[0].pairings[0].reportedBy, 'organiser');
+    assert.equal(data.rounds[0].pairings[0].reportedByType, 'override');
     assert.equal(data.players[match.player1Id].points, 3);
     assert.equal(data.players[match.player2Id].losses, 1);
     assert.equal(data.players[match.player1Id].vpFor, 80);
@@ -125,4 +129,20 @@ test('archive saves the old season and keeps the tracked board for refresh', asy
     assert.equal(fresh.season.boardMessageId, 'board');
     assert.deepEqual(fresh.players, {});
     assert.equal(manager.read().rounds.length, 0);
+});
+
+test('unplayed player lookup includes only pending matches in the current round', t => {
+    const manager = setup(t);
+    const data = {
+        season: { currentRound: 2 },
+        rounds: [
+            { roundNumber: 1, pairings: [{ player1Id: 'old-1', player2Id: 'old-2', status: 'pending' }] },
+            { roundNumber: 2, pairings: [
+                { player1Id: 'done-1', player2Id: 'done-2', status: 'completed' },
+                { player1Id: 'pending-1', player2Id: 'pending-2', status: 'pending' },
+                { player1Id: 'pending-3', player2Id: 'pending-4', status: 'pending' }
+            ] }
+        ]
+    };
+    assert.deepEqual(manager.unplayedPlayerIds(data), ['pending-1', 'pending-2', 'pending-3', 'pending-4']);
 });

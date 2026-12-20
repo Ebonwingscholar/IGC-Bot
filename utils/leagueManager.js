@@ -92,6 +92,12 @@ function createManager(dataDir = path.join(__dirname, '../data')) {
             b.vpFor - a.vpFor || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     }
 
+    function unplayedPlayerIds(data) {
+        const round = (data.rounds || []).find(item => item.roundNumber === data.season.currentRound);
+        return [...new Set((round?.pairings || []).filter(match => match.status === 'pending')
+            .flatMap(match => [match.player1Id, match.player2Id]).filter(Boolean))];
+    }
+
     function signup(id, name, faction, notes) {
         return transaction(data => {
             const player = data.players[id] || { id };
@@ -123,7 +129,8 @@ function createManager(dataDir = path.join(__dirname, '../data')) {
                 while (players[index].byes !== fewest) index--;
                 const [bye] = players.splice(index, 1);
                 pairings.push({ matchId: randomUUID(), player1Id: bye.id, player2Id: null, status: 'bye',
-                    p1Score: null, p2Score: null, outcome: 'bye', winnerId: bye.id, reportedBy: null, reportedAt: null });
+                    p1Score: null, p2Score: null, outcome: 'bye', winnerId: bye.id,
+                    reportedBy: null, reportedByType: null, reportedAt: null });
             }
             if (!data.season.currentRound) {
                 for (let i = players.length - 1; i > 0; i--) {
@@ -137,7 +144,8 @@ function createManager(dataDir = path.join(__dirname, '../data')) {
                 if (index < 0) index = 0;
                 const [p2] = players.splice(index, 1);
                 pairings.push({ matchId: randomUUID(), player1Id: p1.id, player2Id: p2.id, status: 'pending',
-                    p1Score: null, p2Score: null, outcome: null, winnerId: null, reportedBy: null, reportedAt: null });
+                    p1Score: null, p2Score: null, outcome: null, winnerId: null,
+                    reportedBy: null, reportedByType: null, reportedAt: null });
             }
             const round = { roundNumber: ++data.season.currentRound, status: 'open', generatedAt: new Date().toISOString(), pairings };
             data.rounds.push(round);
@@ -181,7 +189,8 @@ function createManager(dataDir = path.join(__dirname, '../data')) {
                 p1Score: voidMatch ? null : p1Score, p2Score: voidMatch ? null : p2Score,
                 outcome: voidMatch ? 'void' : p1Score === p2Score ? 'draw' : 'win',
                 winnerId: voidMatch || p1Score === p2Score ? null : p1Score > p2Score ? match.player1Id : match.player2Id,
-                reportedBy: userId, reportedAt: new Date().toISOString()
+                reportedBy: userId, reportedByType: override ? 'override' : 'report',
+                reportedAt: new Date().toISOString()
             });
             round.status = round.pairings.some(m => m.status === 'pending') ? 'open' : 'completed';
             recompute(data);
@@ -205,7 +214,7 @@ function createManager(dataDir = path.join(__dirname, '../data')) {
         });
     }
 
-    return { read, signup, drop, generateRound, undoLatestRound, result, standings, recompute, setBoardMessage, archive };
+    return { read, signup, drop, generateRound, undoLatestRound, result, standings, unplayedPlayerIds, recompute, setBoardMessage, archive };
 }
 
 module.exports = createManager();
