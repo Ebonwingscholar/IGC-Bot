@@ -88,11 +88,17 @@ test('signup, opt-out, pairings, reporting and organiser overrides', async t => 
     const invalid = await submit('2', 'league_report_modal', { your_vp: '-1', opponent_vp: '40' });
     assert.match(invalid.response.content, /non-negative whole-number scores/);
     assert.equal(manager.read().rounds[0].pairings[0].status, 'pending');
-    const reported = await submit('2', 'league_report_modal', { your_vp: '70', opponent_vp: '40' });
+    let confirmation;
+    const reported = await submit('2', 'league_report_modal', { your_vp: '70', opponent_vp: '40' }, {
+        channel: { send: async value => { confirmation = value; } }
+    });
     assert.match(reported.response.content, /saved/);
     const saved = manager.read().rounds[0].pairings[0];
+    assert.equal(saved.reportedBy, '2');
+    assert.equal(saved.reportedByType, 'report');
     assert.equal(saved.winnerId, '2');
     assert.equal(saved[match.player2Id === '2' ? 'p2Score' : 'p1Score'], 70);
+    assert.match(confirmation.embeds[0].toJSON().description, /Reported by <@2>/);
     await assert.rejects(manager.result(match.matchId, '1', 1, 0), /no longer available/);
 
     await command.execute(interaction('outsider'));
@@ -101,9 +107,14 @@ test('signup, opt-out, pairings, reporting and organiser overrides', async t => 
     await select('admin', 'league_main_menu', 'admin', admin);
     await select('admin', 'league_admin_menu', 'override', admin);
     assert.equal((await select('admin', 'league_override_select', match.matchId, admin)).modal.custom_id, 'league_override_modal');
-    const edited = await submit('admin', 'league_override_modal', { your_vp: '80', opponent_vp: '80' }, admin);
+    const edited = await submit('admin', 'league_override_modal', { your_vp: '80', opponent_vp: '80' }, {
+        ...admin, channel: { send: async value => { confirmation = value; } }
+    });
     assert.match(edited.response.content, /saved/);
     assert.equal(manager.read().rounds[0].pairings[0].outcome, 'draw');
+    assert.equal(manager.read().rounds[0].pairings[0].reportedBy, 'admin');
+    assert.equal(manager.read().rounds[0].pairings[0].reportedByType, 'override');
+    assert.match(confirmation.embeds[0].toJSON().description, /Overridden by <@admin>/);
     await select('admin', 'league_main_menu', 'admin', admin);
     await select('admin', 'league_admin_menu', 'override', admin);
     await select('admin', 'league_override_select', match.matchId, admin);
@@ -149,6 +160,26 @@ test('organiser confirms undo, refreshes the board, and can regenerate', async t
     assert.equal(boardEdit.embeds.length, 1);
     assert.match(boardEdit.embeds[0].toJSON().title, /Standings/);
     assert.equal((await manager.generateRound()).round.roundNumber, 1);
+});
+
+test('organiser ping mentions only players in pending matches in the current round', async t => {
+    const manager = setup(t);
+    for (const id of ['1', '2', '3', '4']) await manager.signup(id, id, 'Faction', '');
+    const { round } = await manager.generateRound();
+    const completed = round.pairings[0];
+    await manager.result(completed.matchId, completed.player1Id, 20, 10);
+    const pendingIds = manager.unplayedPlayerIds(manager.read());
+    let publicMessage;
+    const channel = { send: async value => { publicMessage = value; } };
+    const admin = { member: { displayName: 'Admin', permissions: { has: () => true } }, channel };
+    await command.execute(interaction('admin-ping', admin));
+    await select('admin-ping', 'league_main_menu', 'admin', admin);
+    const result = await select('admin-ping', 'league_admin_menu', 'ping', admin);
+    assert.match(result.response.content, /Pinged the players/);
+    assert.deepEqual(publicMessage.allowedMentions.users, pendingIds);
+    assert.deepEqual([...publicMessage.content.matchAll(/<@(\d+)>/g)].map(match => match[1]), pendingIds);
+    assert.ok(!pendingIds.includes(completed.player1Id));
+    assert.ok(!pendingIds.includes(completed.player2Id));
 });
 
 test('override menu pages older matches and rejects stale selections', async t => {

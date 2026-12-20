@@ -22,6 +22,18 @@ function organiser(interaction) {
         (role && (member.roles?.cache?.has(role) || (Array.isArray(member.roles) && member.roles.includes(role))))));
 }
 
+function resolveBoardChannelId(env = process.env) {
+    return env.LEAGUE_BOARD_CHANNEL_ID?.trim() || env.LEAGUE_CHANNEL_ID?.trim() || null;
+}
+
+async function boardChannel(interaction) {
+    const channelId = resolveBoardChannelId();
+    if (!channelId) return interaction.channel || null;
+    if (interaction.channelId === channelId || interaction.channel?.id === channelId) return interaction.channel;
+    const channels = interaction.guild?.channels || interaction.client?.channels;
+    return channels?.cache?.get(channelId) || (channels?.fetch && await channels.fetch(channelId)) || null;
+}
+
 function flowFor(interaction) {
     const flow = flows.get(interaction.user.id);
     if (!flow || Date.now() - flow.updatedAt > TTL) {
@@ -71,7 +83,8 @@ function pairingsEmbed(data, round, limit = 4096) {
 function standingsEmbed(data) {
     const rows = league.standings(data).map((p, index) => {
         const diff = p.vpFor - p.vpAgainst;
-        return `**${index + 1}. ${escapeMarkdown(text(p.name, 16))} — ${p.points} pts — ${p.wins}-${p.draws}-${p.losses}**\n` +
+        const byes = p.byes ? ` (${p.byes} bye${p.byes === 1 ? '' : 's'})` : '';
+        return `**${index + 1}. ${escapeMarkdown(text(p.name, 16))} — ${p.points} pts — ${p.wins}-${p.draws}-${p.losses}${byes}**\n` +
             `Diff: ${diff >= 0 ? `+${diff}` : diff} | VP: ${p.vpFor} | SoS: ${p.sos.toFixed(2)}`;
     });
     let body = '';
@@ -81,7 +94,8 @@ function standingsEmbed(data) {
         body += entry;
     }
     return new EmbedBuilder().setTitle(`${data.season.name} — Standings`.slice(0, 256))
-        .setDescription(body || 'No players have signed up yet.');
+        .setDescription(body || 'No players have signed up yet.')
+        .setFooter({ text: 'Pts: 3 Win / 1 Draw / 0 Loss • Tiebreakers: Pts > SoS > VP Diff > VP' });
 }
 
 async function refreshBoard(channel) {
@@ -111,7 +125,11 @@ async function refreshBoard(channel) {
 async function refreshIfConfigured(interaction) {
     try {
         const data = league.read();
-        if (data.season.boardMessageId || process.env.LEAGUE_BOARD_MESSAGE_ID) await refreshBoard(interaction.channel);
+        if (data.season.boardMessageId || process.env.LEAGUE_BOARD_MESSAGE_ID) {
+            const channel = await boardChannel(interaction);
+            if (!channel) throw new Error('League board channel is unavailable.');
+            await refreshBoard(channel);
+        }
         return true;
     } catch (error) {
         console.error('Could not refresh league board:', error);
@@ -177,11 +195,11 @@ function overridePage(data, flow, page) {
 
 async function sendResult(interaction, data, round, match) {
     try {
-        const embed = match ? new EmbedBuilder()
+        const embed = new EmbedBuilder()
             .setTitle(`${data.season.name} — Round ${round.roundNumber} Result`.slice(0, 256))
             .setDescription(`<@${match.player1Id}> vs <@${match.player2Id}> — ` +
-                (match.status === 'void' ? 'Void' : `${match.p1Score}-${match.p2Score} (${match.winnerId ? `<@${match.winnerId}> wins` : 'Draw'})`)) :
-            pairingsEmbed(data, round);
+                (match.status === 'void' ? 'Void' : `${match.p1Score}-${match.p2Score} (${match.winnerId ? `<@${match.winnerId}> wins` : 'Draw'})`) +
+                `\n${match.reportedByType === 'override' ? 'Overridden' : 'Reported'} by <@${match.reportedBy}>`);
         await interaction.channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
         return true;
     } catch (error) {
@@ -191,6 +209,7 @@ async function sendResult(interaction, data, round, match) {
 }
 
 module.exports = {
+    resolveBoardChannelId,
     data: new SlashCommandBuilder().setName('league').setDescription('Join and manage the monthly 40k league'),
 
     async execute(interaction) {
@@ -204,7 +223,12 @@ module.exports = {
         ];
         if (organiser(interaction)) options.push({ label: 'Organiser Controls', value: 'admin' });
         await interaction.reply({ content: 'Choose a league action:',
-            components: [menu('league_main_menu', 'Choose an action', options)], ephemeral: true });
+            components: [
+                menu('league_main_menu', 'Choose an action', options),
+                new ActionRowBuilder().addComponents(
+                    new ButtonBuilder().setCustomId('league_my_current_match')
+                        .setLabel('My Current Match').setStyle(ButtonStyle.Primary))
+            ], ephemeral: true });
     },
 
     async handleSelectMenu(interaction) {
@@ -251,6 +275,7 @@ module.exports = {
                     { label: 'Undo Latest Round', value: 'undo' },
                     { label: 'Refresh Pinned Board', value: 'board' },
                     { label: 'Override / Edit Result', value: 'override' },
+                    { label: 'Ping Unplayed Matches', value: 'ping' },
                     { label: 'Drop Player', value: 'drop' },
                     { label: 'Archive & Start New Season', value: 'archive' }
                 ])] });
@@ -275,13 +300,16 @@ module.exports = {
             }
             if (interaction.customId === 'league_admin_menu' && flow.step === 'admin' && organiser(interaction)) {
                 if (choice === 'generate') {
-                    const { data, round } = await league.generateRound();
-                    const posted = await sendResult(interaction, data, round);
-                    const refreshed = await refreshIfConfigured(interaction);
-                    return interaction.editReply({ content: `Round ${round.roundNumber} generated.${posted ? '' : ' Could not post pairings.'}${refreshed ? '' : ' Could not refresh the board.'}`, components: [] });
+                    const { round } = await league.generateRound();
+                    const channel = await boardChannel(interaction);
+                    if (!channel) throw new Error('League board channel is unavailable.');
+                    await refreshBoard(channel);
+                    return interaction.editReply({ content: `Round ${round.roundNumber} generated and posted to the league board.`, components: [] });
                 }
                 if (choice === 'board') {
-                    await refreshBoard(interaction.channel);
+                    const channel = await boardChannel(interaction);
+                    if (!channel) throw new Error('League board channel is unavailable.');
+                    await refreshBoard(channel);
                     return interaction.editReply({ content: 'League board refreshed.', components: [] });
                 }
                 if (choice === 'undo') {
@@ -303,6 +331,15 @@ module.exports = {
                     return interaction.editReply({ content: 'Archive the current season and start a new one?', components: [buttons] });
                 }
                 const data = league.read();
+                if (choice === 'ping') {
+                    const playerIds = league.unplayedPlayerIds(data);
+                    if (!playerIds.length) return interaction.editReply({ content: 'There are no unplayed matches in the current round.', components: [] });
+                    await interaction.channel.send({
+                        content: `Friendly reminder: please report your pending match${playerIds.length === 1 ? '' : 'es'}: ${playerIds.map(id => `<@${id}>`).join(' ')}`,
+                        allowedMentions: { parse: [], users: playerIds }
+                    });
+                    return interaction.editReply({ content: 'Pinged the players with unplayed matches.', components: [] });
+                }
                 if (choice === 'override') {
                     return interaction.editReply(overridePage(data, flow, 0));
                 }
@@ -331,6 +368,28 @@ module.exports = {
     async handleButton(interaction) {
         const flow = flowFor(interaction);
         if (!flow || !ownsMessage(interaction)) return interaction.reply({ content: 'This league session is not yours or has expired. Run /league again.', ephemeral: true });
+        if (interaction.customId === 'league_my_current_match') {
+            await interaction.deferUpdate();
+            const data = league.read();
+            const match = openMatches(data, interaction.user.id)[0];
+            if (!match) return interaction.editReply({ content: 'You have no unreported match in the current round.', components: [] });
+            const opponentId = match.player1Id === interaction.user.id ? match.player2Id : match.player1Id;
+            flow.step = 'current_match';
+            flow.matchId = match.matchId;
+            return interaction.editReply({
+                content: `Your current match: <@${interaction.user.id}> vs <@${opponentId}>\nOpponent faction: ${text(data.players[opponentId]?.faction || 'Unknown', 100)}`,
+                components: [new ActionRowBuilder().addComponents(
+                    new ButtonBuilder().setCustomId('league_current_match_report')
+                        .setLabel('Report this match').setStyle(ButtonStyle.Success))],
+                allowedMentions: { parse: [] }
+            });
+        }
+        if (interaction.customId === 'league_current_match_report' && flow.step === 'current_match') {
+            const match = openMatches(league.read(), interaction.user.id).find(item => item.matchId === flow.matchId);
+            if (!match) return interaction.reply({ content: 'That match is no longer available to report.', ephemeral: true });
+            flow.step = 'report';
+            return interaction.showModal(scoreModal('league_report_modal'));
+        }
         await interaction.deferUpdate();
         try {
             if (flow.step === 'optout' && interaction.customId === 'league_optout_confirm') {

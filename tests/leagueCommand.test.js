@@ -23,6 +23,7 @@ test('menu ownership is enforced and signup opens a modal', async () => {
     await command.execute(start);
     assert.equal(start.response.ephemeral, true);
     assert.equal(start.response.components[0].toJSON().components[0].custom_id, 'league_main_menu');
+    assert.equal(start.response.components[1].toJSON().components[0].custom_id, 'league_my_current_match');
     const other = interaction('other', {
         customId: 'league_main_menu', values: ['signup'],
         message: { interactionMetadata: { user: { id: 'owner' } } }
@@ -32,6 +33,35 @@ test('menu ownership is enforced and signup opens a modal', async () => {
     const owner = interaction('owner', { customId: 'league_main_menu', values: ['signup'] });
     await command.handleSelectMenu(owner);
     assert.equal(owner.modal.custom_id, 'league_signup_modal');
+});
+
+test('board channel resolution prefers its dedicated channel and falls back to the league channel', () => {
+    assert.equal(command.resolveBoardChannelId({
+        LEAGUE_BOARD_CHANNEL_ID: ' board-channel ', LEAGUE_CHANNEL_ID: 'league-channel'
+    }), 'board-channel');
+    assert.equal(command.resolveBoardChannelId({ LEAGUE_BOARD_CHANNEL_ID: '', LEAGUE_CHANNEL_ID: 'league-channel' }),
+        'league-channel');
+    assert.equal(command.resolveBoardChannelId({ LEAGUE_CHANNEL_ID: 'league-channel' }), 'league-channel');
+});
+
+test('My Current Match shows the opponent faction and opens that match report', async t => {
+    const originalRead = league.read;
+    t.after(() => { league.read = originalRead; });
+    const match = { matchId: 'current-match', player1Id: '1', player2Id: '2', status: 'pending' };
+    league.read = () => ({
+        season: { name: 'League', currentRound: 1 },
+        players: { '1': { id: '1', faction: 'Adeptus' }, '2': { id: '2', faction: 'Orks' } },
+        rounds: [{ roundNumber: 1, pairings: [match] }]
+    });
+    await command.execute(interaction('1'));
+    const current = interaction('1', { customId: 'league_my_current_match' });
+    await command.handleButton(current);
+    assert.match(current.response.content, /<@1> vs <@2>/);
+    assert.match(current.response.content, /Opponent faction: Orks/);
+    assert.equal(current.response.components[0].toJSON().components[0].custom_id, 'league_current_match_report');
+    const report = interaction('1', { customId: 'league_current_match_report' });
+    await command.handleButton(report);
+    assert.equal(report.modal.custom_id, 'league_report_modal');
 });
 
 test('player two scores are mapped to the correct pairing', async t => {
@@ -47,9 +77,11 @@ test('player two scores are mapped to the correct pairing', async t => {
     };
     league.read = () => data;
     let args;
+    let posted;
     league.result = async (...values) => {
         args = values;
-        return { data, round, match: { ...match, status: 'completed', p1Score: 41, p2Score: 70, winnerId: '2' } };
+        return { data, round, match: { ...match, status: 'completed', p1Score: 41, p2Score: 70, winnerId: '2',
+            reportedBy: '2', reportedByType: 'report' } };
     };
     await command.execute(interaction('2'));
     const select = interaction('2', { customId: 'league_main_menu', values: ['report'] });
@@ -57,11 +89,14 @@ test('player two scores are mapped to the correct pairing', async t => {
     assert.equal(select.modal.custom_id, 'league_report_modal');
     const submit = interaction('2', {
         customId: 'league_report_modal',
+        channel: { send: async value => { posted = value; } },
         fields: { getTextInputValue: field => field === 'your_vp' ? '70' : '41' }
     });
     await command.handleModalSubmit(submit);
+    league.result = originalResult;
     assert.deepEqual(args.slice(0, 4), ['m', '2', 41, 70]);
     assert.match(submit.response.content, /saved/);
+    assert.match(posted.embeds[0].toJSON().description, /Reported by <@2>/);
 });
 
 test('non-organisers cannot invoke organiser controls', async () => {
@@ -75,8 +110,8 @@ test('standings display mobile-friendly entries in ranking order', async t => {
     const originalRead = league.read;
     t.after(() => { league.read = originalRead; });
     const players = {
-        '1': { id: '1', name: 'Alpha *Ace*', points: 3, wins: 1, draws: 0, losses: 0, vpFor: 80, vpAgainst: 40, opponents: ['2'] },
-        '2': { id: '2', name: 'Beta', points: 0, wins: 0, draws: 0, losses: 1, vpFor: 40, vpAgainst: 80, opponents: ['1'] }
+        '1': { id: '1', name: 'Alpha *Ace*', points: 3, wins: 1, draws: 0, losses: 0, byes: 1, vpFor: 80, vpAgainst: 40, opponents: ['2'] },
+        '2': { id: '2', name: 'Beta', points: 0, wins: 0, draws: 0, losses: 1, byes: 2, vpFor: 40, vpAgainst: 80, opponents: ['1'] }
     };
     league.read = () => ({ season: { name: 'League' }, players });
     await command.execute(interaction('viewer'));
@@ -85,8 +120,9 @@ test('standings display mobile-friendly entries in ranking order', async t => {
     const embed = select.response.embeds[0].toJSON();
     assert.equal(embed.title, 'League — Standings');
     assert.equal(embed.description,
-        '**1. Alpha \\*Ace\\* — 3 pts — 1-0-0**\nDiff: +40 | VP: 80 | SoS: 0.00\n\n' +
-        '**2. Beta — 0 pts — 0-0-1**\nDiff: -40 | VP: 40 | SoS: 1.00');
+        '**1. Alpha \\*Ace\\* — 3 pts — 1-0-0 (1 bye)**\nDiff: +40 | VP: 80 | SoS: 0.00\n\n' +
+        '**2. Beta — 0 pts — 0-0-1 (2 byes)**\nDiff: -40 | VP: 40 | SoS: 1.00');
+    assert.equal(embed.footer.text, 'Pts: 3 Win / 1 Draw / 0 Loss • Tiebreakers: Pts > SoS > VP Diff > VP');
     assert.deepEqual(select.response.allowedMentions, { parse: [] });
 });
 
