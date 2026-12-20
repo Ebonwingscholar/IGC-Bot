@@ -68,3 +68,15 @@ test('Swiss pairing avoids rematches and rotates byes', async t => {
         assert.ok(!oldPairs.includes([match.player1Id, match.player2Id].sort().join('-')));
     }
 });
+
+test('archive saves the old season and keeps the tracked board for refresh', async t => {
+    const manager = setup(t);
+    await manager.signup('1', 'One', 'Faction', '');
+    await manager.setBoardMessage('board');
+    const old = manager.read();
+    const fresh = await manager.archive();
+    assert.notEqual(fresh.season.id, old.season.id);
+    assert.equal(fresh.season.boardMessageId, 'board');
+    assert.deepEqual(fresh.players, {});
+    assert.equal(manager.read().rounds.length, 0);
+});

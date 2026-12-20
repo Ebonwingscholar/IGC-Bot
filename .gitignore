@@ -1,0 +1,5 @@
+node_modules/
+.env
+data/league.json
+data/league.json.tmp
+data/league-archive-*.json

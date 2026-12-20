@@ -18,8 +18,10 @@ function createManager(dataDir = path.join(__dirname, '../data')) {
         };
     }
 
+    const initialSeason = newSeason();
+
     function read() {
-        return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : newSeason();
+        return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : structuredClone(initialSeason);
     }
 
     function write(data) {
@@ -114,12 +116,6 @@ function createManager(dataDir = path.join(__dirname, '../data')) {
             recompute(data);
             let players = standings(data).filter(player => player.active);
             if (players.length < 2) throw new Error('At least two active players are required.');
-            if (!data.season.currentRound) {
-                for (let i = players.length - 1; i > 0; i--) {
-                    const j = Math.floor(Math.random() * (i + 1));
-                    [players[i], players[j]] = [players[j], players[i]];
-                }
-            }
             const pairings = [];
             if (players.length % 2) {
                 const fewest = Math.min(...players.map(p => p.byes));
@@ -128,6 +124,12 @@ function createManager(dataDir = path.join(__dirname, '../data')) {
                 const [bye] = players.splice(index, 1);
                 pairings.push({ matchId: randomUUID(), player1Id: bye.id, player2Id: null, status: 'bye',
                     p1Score: null, p2Score: null, outcome: 'bye', winnerId: bye.id, reportedBy: null, reportedAt: null });
+            }
+            if (!data.season.currentRound) {
+                for (let i = players.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1));
+                    [players[i], players[j]] = [players[j], players[i]];
+                }
             }
             while (players.length) {
                 const p1 = players.shift();
@@ -180,6 +182,7 @@ function createManager(dataDir = path.join(__dirname, '../data')) {
             const archiveFile = path.join(dataDir, `league-archive-${data.season.id}.json`);
             fs.writeFileSync(archiveFile, JSON.stringify(data, null, 2) + '\n', { flag: 'wx' });
             const fresh = newSeason();
+            fresh.season.boardMessageId = data.season.boardMessageId;
             Object.assign(data, fresh);
             return data;
         });

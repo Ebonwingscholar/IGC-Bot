@@ -1,7 +1,7 @@
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
-const { Client, Collection, GatewayIntentBits, Events } = require('discord.js');
+const { Client, Collection, GatewayIntentBits, Events, ChannelType } = require('discord.js');
 const config = require('./config');
 
 // Create data directory if it doesn't exist
@@ -50,8 +50,23 @@ client.once(Events.ClientReady, () => {
 // Central Interaction Router
 client.on(Events.InteractionCreate, async interaction => {
     try {
-        // Channel permission check (skipped for DMs)
-        if (interaction.channel && interaction.channel.type !== 'DM') {
+        const isLeague = (interaction.isChatInputCommand() && interaction.commandName === 'league') ||
+            (typeof interaction.customId === 'string' && interaction.customId.startsWith('league_'));
+        const bookingNames = ['book', 'cancel', 'view', 'whoplays'];
+        const isBooking = (interaction.isChatInputCommand() && bookingNames.includes(interaction.commandName)) ||
+            (typeof interaction.customId === 'string' && bookingNames.some(name => interaction.customId.startsWith(`${name}_`)));
+        if (isLeague || isBooking) {
+            const setting = isLeague ? 'LEAGUE_CHANNEL_ID' : 'BOOKING_CHANNEL_ID';
+            const channelId = process.env[setting]?.trim();
+            if (!channelId || interaction.channelId !== channelId || !interaction.guildId) {
+                await interaction.reply({
+                    content: !channelId ? `${setting} is not configured. Please contact an organiser.` :
+                        `This command can only be used in <#${channelId}>.`,
+                    ephemeral: true
+                });
+                return;
+            }
+        } else if (interaction.channel && interaction.channel.type !== ChannelType.DM) {
             const allowedChannels = config.ALLOWED_CHANNEL_IDS;
             if (allowedChannels.length > 0 && !allowedChannels.includes(interaction.channelId)) {
                 console.log('Interaction not in an allowed channel');
@@ -78,7 +93,12 @@ client.on(Events.InteractionCreate, async interaction => {
 
         // 2. Handle String Select Menus (Dropdowns)
         else if (interaction.isStringSelectMenu()) {
-            if (interaction.customId.startsWith('book_')) {
+            if (interaction.customId.startsWith('league_')) {
+                const leagueCmd = client.commands.get('league');
+                if (leagueCmd && typeof leagueCmd.handleSelectMenu === 'function') {
+                    await leagueCmd.handleSelectMenu(interaction);
+                }
+            } else if (interaction.customId.startsWith('book_')) {
                 const bookCmd = client.commands.get('book');
                 if (bookCmd && typeof bookCmd.handleSelectMenu === 'function') {
                     await bookCmd.handleSelectMenu(interaction);
@@ -133,7 +153,12 @@ client.on(Events.InteractionCreate, async interaction => {
 
         // 4. Handle Modal Submissions
         else if (interaction.isModalSubmit()) {
-            if (interaction.customId.startsWith('book_')) {
+            if (interaction.customId.startsWith('league_')) {
+                const leagueCmd = client.commands.get('league');
+                if (leagueCmd && typeof leagueCmd.handleModalSubmit === 'function') {
+                    await leagueCmd.handleModalSubmit(interaction);
+                }
+            } else if (interaction.customId.startsWith('book_')) {
                 const bookCmd = client.commands.get('book');
                 if (bookCmd && typeof bookCmd.handleModalSubmit === 'function') {
                     await bookCmd.handleModalSubmit(interaction);
@@ -158,7 +183,12 @@ client.on(Events.InteractionCreate, async interaction => {
 
         // 5. Handle Buttons
         else if (interaction.isButton()) {
-            if (interaction.customId.startsWith('playerfinder_')) {
+            if (interaction.customId.startsWith('league_')) {
+                const leagueCmd = client.commands.get('league');
+                if (leagueCmd && typeof leagueCmd.handleButton === 'function') {
+                    await leagueCmd.handleButton(interaction);
+                }
+            } else if (interaction.customId.startsWith('playerfinder_')) {
                 const playerFinderCmd = client.commands.get('playerfinder');
                 if (playerFinderCmd && typeof playerFinderCmd.handleButton === 'function') {
                     await playerFinderCmd.handleButton(interaction);
