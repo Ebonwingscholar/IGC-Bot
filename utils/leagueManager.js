@@ -146,6 +146,23 @@ function createManager(dataDir = path.join(__dirname, '../data')) {
         });
     }
 
+    function undoLatestRound(expectedMatchId) {
+        return transaction(data => {
+            const round = data.rounds[data.rounds.length - 1];
+            if (!round) throw new Error('There is no round to undo.');
+            if (expectedMatchId && round.pairings[0]?.matchId !== expectedMatchId) {
+                throw new Error('The latest round has changed. Run /league again.');
+            }
+            if (round.pairings.some(match => match.status !== 'pending' && match.status !== 'bye')) {
+                throw new Error('Only a round with all matches still pending can be undone.');
+            }
+            data.rounds.pop();
+            data.season.currentRound = data.rounds[data.rounds.length - 1]?.roundNumber || 0;
+            recompute(data);
+            return { data, round };
+        });
+    }
+
     function result(matchId, userId, p1Score, p2Score, override = false, voidMatch = false) {
         return transaction(data => {
             const round = data.rounds.find(r => r.pairings.some(m => m.matchId === matchId));
@@ -188,7 +205,7 @@ function createManager(dataDir = path.join(__dirname, '../data')) {
         });
     }
 
-    return { read, signup, drop, generateRound, result, standings, recompute, setBoardMessage, archive };
+    return { read, signup, drop, generateRound, undoLatestRound, result, standings, recompute, setBoardMessage, archive };
 }
 
 module.exports = createManager();
