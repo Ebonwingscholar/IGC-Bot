@@ -1,6 +1,6 @@
 const {
     SlashCommandBuilder, ActionRowBuilder, StringSelectMenuBuilder, ModalBuilder,
-    TextInputBuilder, TextInputStyle, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionFlagsBits
+    TextInputBuilder, TextInputStyle, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionFlagsBits, escapeMarkdown
 } = require('discord.js');
 const league = require('../utils/leagueManager');
 
@@ -71,17 +71,17 @@ function pairingsEmbed(data, round, limit = 4096) {
 function standingsEmbed(data) {
     const rows = league.standings(data).map((p, index) => {
         const diff = p.vpFor - p.vpAgainst;
-        return `${String(index + 1).padStart(2)} ${text(p.name, 16).padEnd(16)} ${String(p.points).padStart(3)} ` +
-            `${`${p.wins}-${p.draws}-${p.losses}`.padEnd(7)} ${String(diff >= 0 ? `+${diff}` : diff).padStart(5)} ` +
-            `${String(p.vpFor).padStart(4)} ${p.sos.toFixed(2)}`;
+        return `**${index + 1}. ${escapeMarkdown(text(p.name, 16))} — ${p.points} pts — ${p.wins}-${p.draws}-${p.losses}**\n` +
+            `Diff: ${diff >= 0 ? `+${diff}` : diff} | VP: ${p.vpFor} | SoS: ${p.sos.toFixed(2)}`;
     });
-    let body = '   Player           Pts W-D-L    Diff   VP  SoS\n';
+    let body = '';
     for (const row of rows) {
-        if (body.length + row.length > 4000) { body += '\n… additional players omitted'; break; }
-        body += `${row}\n`;
+        const entry = `${body ? '\n\n' : ''}${row}`;
+        if (body.length + entry.length > 4000) { body += '\n\n… additional players omitted'; break; }
+        body += entry;
     }
     return new EmbedBuilder().setTitle(`${data.season.name} — Standings`.slice(0, 256))
-        .setDescription(`\`\`\`\n${body}\`\`\``);
+        .setDescription(body || 'No players have signed up yet.');
 }
 
 async function refreshBoard(channel) {
@@ -109,12 +109,14 @@ async function refreshBoard(channel) {
 }
 
 async function refreshIfConfigured(interaction) {
-    const data = league.read();
-    if (data.season.boardMessageId || process.env.LEAGUE_BOARD_MESSAGE_ID) {
-        try { await refreshBoard(interaction.channel); }
-        catch (error) { console.error('Could not refresh league board:', error); return false; }
+    try {
+        const data = league.read();
+        if (data.season.boardMessageId || process.env.LEAGUE_BOARD_MESSAGE_ID) await refreshBoard(interaction.channel);
+        return true;
+    } catch (error) {
+        console.error('Could not refresh league board:', error);
+        return false;
     }
-    return true;
 }
 
 function scoreModal(id, admin = false) {
@@ -152,6 +154,25 @@ function dropPage(data, flow, page) {
     if (page + 1 < pages) options.push({ label: 'Next page', value: `page:${page + 1}` });
     return { content: `Choose a player to drop (page ${page + 1} of ${pages}):`,
         components: [menu('league_drop_select', 'Choose a player', options)] };
+}
+
+function overridePage(data, flow, page) {
+    const matches = data.rounds.slice().reverse().flatMap(r => r.pairings
+        .filter(m => m.status !== 'bye').map(m => ({ ...m, roundNumber: r.roundNumber })));
+    if (!matches.length) {
+        flow.options = [];
+        return { content: 'There are no matches to override.', components: [] };
+    }
+    const pages = Math.ceil(matches.length / 23);
+    page = Math.max(0, Math.min(page, pages - 1));
+    const shown = matches.slice(page * 23, page * 23 + 23);
+    flow.step = 'select_override';
+    flow.options = shown.map(m => m.matchId);
+    const options = shown.map(m => ({ label: `R${m.roundNumber} ${matchLabel(data, m)}`.slice(0, 100), value: m.matchId }));
+    if (page > 0) options.push({ label: 'Previous page', value: `page:${page - 1}` });
+    if (page + 1 < pages) options.push({ label: 'Next page', value: `page:${page + 1}` });
+    return { content: `Choose a match (page ${page + 1} of ${pages}). Leave both scores blank to void it.`,
+        components: [menu('league_override_select', 'Choose a match', options)] };
 }
 
 async function sendResult(interaction, data, round, match) {
@@ -214,15 +235,15 @@ module.exports = {
                 const buttons = new ActionRowBuilder().addComponents(
                     new ButtonBuilder().setCustomId('league_optout_confirm').setLabel('Confirm withdrawal').setStyle(ButtonStyle.Danger),
                     new ButtonBuilder().setCustomId('league_optout_cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary));
-                return interaction.editReply({ content: 'Withdraw from future pairings? Existing matches remain.', components: [buttons] });
+                return interaction.editReply({ content: 'Withdraw from future pairings? Existing matches remain. Any pending match must be reported or voided before the next round.', components: [buttons] });
             }
             if (choice === 'pairings') {
                 const data = league.read();
                 const round = data.rounds.find(r => r.roundNumber === data.season.currentRound);
-                return interaction.editReply(round ? { content: '', embeds: [pairingsEmbed(data, round)], components: [] } :
+                return interaction.editReply(round ? { content: '', embeds: [pairingsEmbed(data, round)], components: [], allowedMentions: { parse: [] } } :
                     { content: 'No round has been generated yet.', components: [] });
             }
-            if (choice === 'standings') return interaction.editReply({ content: '', embeds: [standingsEmbed(league.read())], components: [] });
+            if (choice === 'standings') return interaction.editReply({ content: '', embeds: [standingsEmbed(league.read())], components: [], allowedMentions: { parse: [] } });
             if (choice === 'admin' && organiser(interaction)) {
                 flow.step = 'admin';
                 return interaction.editReply({ content: 'Choose an organiser action:', components: [menu('league_admin_menu', 'Organiser controls', [
@@ -241,13 +262,16 @@ module.exports = {
             flow.step = 'report'; flow.matchId = match.matchId;
             return interaction.showModal(scoreModal('league_report_modal'));
         }
-        if (interaction.customId === 'league_override_select' && flow.step === 'select_override' && organiser(interaction)) {
+        if (interaction.customId === 'league_override_select' && flow.step === 'select_override' && organiser(interaction) && !/^page:\d+$/.test(choice)) {
             if (!flow.options?.includes(choice)) return interaction.reply({ content: 'That match is no longer available.', ephemeral: true });
             flow.step = 'override'; flow.matchId = choice;
             return interaction.showModal(scoreModal('league_override_modal', true));
         }
         await interaction.deferUpdate();
         try {
+            if (interaction.customId === 'league_override_select' && flow.step === 'select_override' && organiser(interaction) && /^page:\d+$/.test(choice)) {
+                return interaction.editReply(overridePage(league.read(), flow, Number(choice.slice(5))));
+            }
             if (interaction.customId === 'league_admin_menu' && flow.step === 'admin' && organiser(interaction)) {
                 if (choice === 'generate') {
                     const { data, round } = await league.generateRound();
@@ -268,11 +292,7 @@ module.exports = {
                 }
                 const data = league.read();
                 if (choice === 'override') {
-                    const matches = data.rounds.slice().reverse().flatMap(r => r.pairings.filter(m => m.status !== 'bye').map(m => ({ ...m, roundNumber: r.roundNumber }))).slice(0, 25);
-                    if (!matches.length) return interaction.editReply({ content: 'There are no matches to override.', components: [] });
-                    flow.step = 'select_override'; flow.options = matches.map(m => m.matchId);
-                    return interaction.editReply({ content: 'Choose a match. Leave both scores blank to void it.', components: [menu('league_override_select', 'Choose a match',
-                        matches.map(m => ({ label: `R${m.roundNumber} ${matchLabel(data, m)}`.slice(0, 100), value: m.matchId })))] });
+                    return interaction.editReply(overridePage(data, flow, 0));
                 }
                 if (choice === 'drop') {
                     if (!Object.values(data.players).some(p => p.active)) return interaction.editReply({ content: 'There are no active players.', components: [] });
