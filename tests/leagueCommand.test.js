@@ -71,6 +71,46 @@ test('non-organisers cannot invoke organiser controls', async () => {
     assert.match(select.response.content, /cannot/);
 });
 
+test('standings display mobile-friendly entries in ranking order', async t => {
+    const originalRead = league.read;
+    t.after(() => { league.read = originalRead; });
+    const players = {
+        '1': { id: '1', name: 'Alpha *Ace*', points: 3, wins: 1, draws: 0, losses: 0, vpFor: 80, vpAgainst: 40, opponents: ['2'] },
+        '2': { id: '2', name: 'Beta', points: 0, wins: 0, draws: 0, losses: 1, vpFor: 40, vpAgainst: 80, opponents: ['1'] }
+    };
+    league.read = () => ({ season: { name: 'League' }, players });
+    await command.execute(interaction('viewer'));
+    const select = interaction('viewer', { customId: 'league_main_menu', values: ['standings'] });
+    await command.handleSelectMenu(select);
+    const embed = select.response.embeds[0].toJSON();
+    assert.equal(embed.title, 'League — Standings');
+    assert.equal(embed.description,
+        '**1. Alpha \\*Ace\\* — 3 pts — 1-0-0**\nDiff: +40 | VP: 80 | SoS: 0.00\n\n' +
+        '**2. Beta — 0 pts — 0-0-1**\nDiff: -40 | VP: 40 | SoS: 1.00');
+    assert.deepEqual(select.response.allowedMentions, { parse: [] });
+});
+
+test('standings handle empty and oversized leagues', async t => {
+    const originalRead = league.read;
+    t.after(() => { league.read = originalRead; });
+    const data = { season: { name: 'League' }, players: {} };
+    league.read = () => data;
+    await command.execute(interaction('viewer'));
+    const select = interaction('viewer', { customId: 'league_main_menu', values: ['standings'] });
+    await command.handleSelectMenu(select);
+    assert.equal(select.response.embeds[0].toJSON().description, 'No players have signed up yet.');
+
+    for (let i = 0; i < 200; i++) {
+        data.players[i] = { id: String(i), name: `Player ${i}`, points: 0, wins: 0, draws: 0, losses: 0,
+            vpFor: 0, vpAgainst: 0, opponents: [] };
+    }
+    await command.handleSelectMenu(select);
+    const description = select.response.embeds[0].toJSON().description;
+    assert.ok(description.length <= 4096);
+    assert.match(description, /\n\n… additional players omitted$/);
+    assert.match(description, /SoS: 0\.00\n\n… additional players omitted$/);
+});
+
 test('organisers can drop players beyond the first menu page', async t => {
     const originalRead = league.read;
     const originalDrop = league.drop;

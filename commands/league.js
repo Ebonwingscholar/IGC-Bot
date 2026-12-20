@@ -1,6 +1,6 @@
 const {
     SlashCommandBuilder, ActionRowBuilder, StringSelectMenuBuilder, ModalBuilder,
-    TextInputBuilder, TextInputStyle, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionFlagsBits
+    TextInputBuilder, TextInputStyle, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionFlagsBits, escapeMarkdown
 } = require('discord.js');
 const league = require('../utils/leagueManager');
 
@@ -71,17 +71,17 @@ function pairingsEmbed(data, round, limit = 4096) {
 function standingsEmbed(data) {
     const rows = league.standings(data).map((p, index) => {
         const diff = p.vpFor - p.vpAgainst;
-        return `${String(index + 1).padStart(2)} ${text(p.name, 16).padEnd(16)} ${String(p.points).padStart(3)} ` +
-            `${`${p.wins}-${p.draws}-${p.losses}`.padEnd(7)} ${String(diff >= 0 ? `+${diff}` : diff).padStart(5)} ` +
-            `${String(p.vpFor).padStart(4)} ${p.sos.toFixed(2)}`;
+        return `**${index + 1}. ${escapeMarkdown(text(p.name, 16))} — ${p.points} pts — ${p.wins}-${p.draws}-${p.losses}**\n` +
+            `Diff: ${diff >= 0 ? `+${diff}` : diff} | VP: ${p.vpFor} | SoS: ${p.sos.toFixed(2)}`;
     });
-    let body = '   Player           Pts W-D-L    Diff   VP  SoS\n';
+    let body = '';
     for (const row of rows) {
-        if (body.length + row.length > 4000) { body += '\n… additional players omitted'; break; }
-        body += `${row}\n`;
+        const entry = `${body ? '\n\n' : ''}${row}`;
+        if (body.length + entry.length > 4000) { body += '\n\n… additional players omitted'; break; }
+        body += entry;
     }
     return new EmbedBuilder().setTitle(`${data.season.name} — Standings`.slice(0, 256))
-        .setDescription(`\`\`\`\n${body}\`\`\``);
+        .setDescription(body || 'No players have signed up yet.');
 }
 
 async function refreshBoard(channel) {
@@ -222,7 +222,7 @@ module.exports = {
                 return interaction.editReply(round ? { content: '', embeds: [pairingsEmbed(data, round)], components: [] } :
                     { content: 'No round has been generated yet.', components: [] });
             }
-            if (choice === 'standings') return interaction.editReply({ content: '', embeds: [standingsEmbed(league.read())], components: [] });
+            if (choice === 'standings') return interaction.editReply({ content: '', embeds: [standingsEmbed(league.read())], components: [], allowedMentions: { parse: [] } });
             if (choice === 'admin' && organiser(interaction)) {
                 flow.step = 'admin';
                 return interaction.editReply({ content: 'Choose an organiser action:', components: [menu('league_admin_menu', 'Organiser controls', [
