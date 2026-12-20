@@ -16,7 +16,8 @@ test('league and booking interactions are isolated to configured channels', asyn
     });
     const route = client.listeners(Events.InteractionCreate)[0];
     let called = 0;
-    client.commands.set('league', { execute: async () => { called++; }, handleSelectMenu: async () => { called++; } });
+    client.commands.set('league', { execute: async () => { called++; }, handleSelectMenu: async () => { called++; },
+        handleModalSubmit: async () => { called++; }, handleButton: async () => { called++; } });
     client.commands.set('book', { execute: async () => { called++; } });
     function make(commandName, channelId, customId) {
         return {
@@ -40,6 +41,17 @@ test('league and booking interactions are isolated to configured channels', asyn
     assert.equal(blockedBook.response.ephemeral, true);
     await route(make('league', 'league-channel'));
     await route(make(null, 'league-channel', 'league_main_menu'));
+    const modal = make(null, 'league-channel', 'league_signup_modal');
+    modal.isStringSelectMenu = () => false;
+    modal.isModalSubmit = () => true;
+    await route(modal);
+    const button = make(null, 'league-channel', 'league_optout_confirm');
+    button.isStringSelectMenu = () => false;
+    button.isButton = () => true;
+    await route(button);
+    const blockedModal = { ...modal, channelId: 'booking-channel' };
+    await route(blockedModal);
+    assert.equal(blockedModal.response.ephemeral, true);
     await route(make('book', 'booking-channel'));
-    assert.equal(called, 3);
+    assert.equal(called, 5);
 });
